@@ -1,0 +1,79 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alibi Arena — a game the AI judges</title>
+<script src="https://cdn.jsdelivr.net/npm/@pollinations/ui@0.1.0-alpha.20/dist/connect.js"></script>
+<style>*{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#0e1626;color:#eef3ff}.wrap{max-width:920px;margin:auto;padding:24px}
+h1{font-size:44px;margin:8px 0}.sub{opacity:.88;line-height:1.55}.card{background:#182642;border:1px solid #33507f;border-radius:16px;padding:18px;margin:14px 0}
+textarea,input{width:100%;padding:12px;border-radius:10px;border:1px solid #4a6ea8;background:#0b1220;color:#fff;font-size:16px;margin:6px 0}
+button{background:#ffd23f;color:#221a00;border:0;padding:12px 18px;border-radius:999px;font-weight:800;cursor:pointer;margin:6px 6px 6px 0}
+button.ghost{background:transparent;color:#ffd23f;border:1px solid #ffd23f}button:disabled{opacity:.5}
+.scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.score{background:#0b1220;border-radius:12px;padding:14px;text-align:center}
+.score b{font-size:34px;display:block}.small{font-size:14px;opacity:.85;line-height:1.5}canvas{background:#fff;border-radius:12px;touch-action:none;max-width:100%}
+.bar{height:10px;background:#0b1220;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:#ffd23f}</style></head><body><div class="wrap">
+<h1>⚖️ Alibi Arena</h1><p class="sub">The AI accuses you of something absurd. You plead your alibi in words — or doodle your evidence and caption it. <b>Judge Marigold</b> scores creativity, plausibility and drama, explains the ruling, and offers a rival alibi to beat next round. Five rounds, one appeal, no personal data collected.</p>
+<polli-connect budget="2" expiry="7" models="text"></polli-connect>
+<div class="card"><div class="small" id="roundInfo">Round 1 of 5 · Total 0 · Appeal available</div><div class="bar"><i id="prog" style="width:0%"></i></div>
+<h2 id="accusation">Press start — the court is waiting.</h2>
+<label>Your alibi (words)</label><textarea id="alibi" rows="3" maxlength="400" placeholder="I could not have done it because…"></textarea>
+<div class="small"><span id="count">0</span>/400 · Short and specific beats long and vague. Judge Marigold rewards a witness, a motive for someone else, and one weird true-sounding detail.</div>
+<details><summary>Doodle your evidence instead (optional)</summary>
+<canvas id="pad" width="640" height="300"></canvas><br><button class="ghost" id="clear">Clear doodle</button>
+<input id="caption" placeholder="Caption your doodle: what does it prove?">
+<p class="small">Text-only judging: the judge reads your caption plus honest doodle stats (strokes, coverage) — it does not pretend to see the drawing.</p></details>
+<button id="start">Start game</button><button id="plead" disabled>Plead my alibi</button><button class="ghost" id="demo">Free demo verdict (no sign-in)</button>
+<p class="small" id="status">Connect Pollinations above to play for real — you pay from your own balance, quest credit works. Or see a free demo verdict first.</p></div>
+<div id="out"></div>
+<div class="card" id="appealCard" style="display:none"><h3>Appeal (once per game)</h3><input id="appealText" placeholder="Your honour, you overlooked…"><button id="appeal">File appeal</button></div>
+</div><script>
+const connect=document.querySelector('polli-connect');
+const ACCUSATIONS=["You stole the moon's sandwich.","You replaced the office plant with a spy.","You taught the neighbour's parrot to swear in Morse code.","You swapped all the library's bookmarks for treasure maps.","You entered a goldfish in a marathon under a false name.","You hid the sun behind a curtain last Tuesday.","You sold tickets to a puddle.","You impersonated a lighthouse for one night.","You put the museum's dinosaur on a dating app.","You watered the fake plants and they grew.","You borrowed gravity without asking.","You framed the cat for eating the Wi-Fi."];
+let deck=[],round=0,total=0,appealUsed=false,current='',lastVerdict=null,strokes=0,ink=0;
+function shuffle(a){return a.sort(()=>Math.random()-.5)}
+async function chat(messages){if(!connect.apiKey)throw new Error('Connect your Pollinations account first (button at the top), or use the free demo.');
+ const r=await fetch('https://gen.pollinations.ai/v1/chat/completions',{method:'POST',headers:{'Authorization':'Bearer '+connect.apiKey,'Content-Type':'application/json'},body:JSON.stringify({model:'openai/gpt-5.4-mini',messages,temperature:.9})});
+ if(!r.ok)throw new Error('Pollinations error '+r.status);const d=await r.json();return d.choices[0].message.content}
+function parseJSON(t){const m=t.match(/\{[\s\S]*\}/);if(!m)throw new Error('Judge mumbled — try again.');return JSON.parse(m[0])}
+function clamp(n){return Math.max(0,Math.min(10,Math.round(+n||0)))}
+function show(v,note){const c=clamp(v.creativity),p=clamp(v.plausibility),d=clamp(v.drama),sum=c+p+d;lastVerdict={...v,c,p,d,sum};
+ document.getElementById('out').innerHTML=`<div class="card"><h3>Judge Marigold rules ${note||''}</h3><div class="scores">
+ <div class="score">Creativity<b>${c}/10</b></div><div class="score">Plausibility<b>${p}/10</b></div><div class="score">Drama<b>${d}/10</b></div><div class="score">Round<b>${sum}/30</b></div></div>
+ <p>${v.verdict||''}</p><p class="small"><b>Rival alibi to beat:</b> ${v.rival||'—'}</p><p class="small"><b>How to score higher:</b> ${v.tip||'Add a witness and one oddly specific detail.'}</p></div>`;return sum}
+function info(){document.getElementById('roundInfo').textContent=`Round ${Math.min(round+1,5)} of 5 · Total ${total} · Appeal ${appealUsed?'used':'available'}`;
+ document.getElementById('prog').style.width=(round/5*100)+'%'}
+document.getElementById('alibi').oninput=e=>document.getElementById('count').textContent=e.target.value.length;
+// doodle pad
+const pad=document.getElementById('pad'),ctx=pad.getContext('2d');ctx.lineWidth=4;ctx.lineCap='round';let drawing=false;
+function pos(e){const r=pad.getBoundingClientRect();return[(e.clientX-r.left)*640/r.width,(e.clientY-r.top)*300/r.height]}
+pad.onpointerdown=e=>{drawing=true;strokes++;const[x,y]=pos(e);ctx.beginPath();ctx.moveTo(x,y)};
+pad.onpointermove=e=>{if(!drawing)return;const[x,y]=pos(e);ctx.lineTo(x,y);ctx.stroke();ink++};
+pad.onpointerup=()=>drawing=false;
+document.getElementById('clear').onclick=()=>{ctx.clearRect(0,0,640,300);strokes=0;ink=0};
+const SYS=`You are Judge Marigold, witty, fair, theatrical but never cruel. Judge a player's alibi to an absurd accusation. Reply ONLY JSON {"creativity":0,"plausibility":0,"drama":0,"verdict":"2-3 sentences explaining exactly why, quoting a detail from the alibi","rival":"a rival alibi in one sentence the player must beat next round","tip":"one concrete way to score higher"} scores are integers 0-10. Reward specificity, witnesses, internal logic; punish empty, one-word or self-incriminating alibis. If doodle stats are given, judge the caption and effort honestly without claiming to see the image.`;
+document.getElementById('start').onclick=()=>{deck=shuffle([...ACCUSATIONS]);round=0;total=0;appealUsed=false;next()};
+function next(){if(round>=5){const grade=total>=120?'🏆 Legend of the Arena':total>=90?'🥇 Silver-tongued':total>=60?'🥈 Plausibly innocent':total>=35?'🥉 Suspicious, but charming':'🚨 The goldfish did it, probably';
+ document.getElementById('accusation').textContent='Final verdict: '+grade;document.getElementById('plead').disabled=true;
+ document.getElementById('status').textContent=`Game over. Total ${total}/150. Press Start for a fresh shuffled deck.`;info();return}
+ current=deck[round];document.getElementById('accusation').textContent='Accusation: '+current;
+ document.getElementById('alibi').value='';document.getElementById('count').textContent='0';document.getElementById('plead').disabled=false;info()}
+document.getElementById('plead').onclick=async()=>{const a=document.getElementById('alibi').value.trim(),cap=document.getElementById('caption').value.trim();
+ const st=document.getElementById('status');if(!a&&!cap){st.textContent='Write an alibi, or doodle and caption it.';return}st.textContent='Judge Marigold is deliberating…';
+ try{const evidence=a?`Alibi: ${a}`:`Doodle evidence. Caption: ${cap}. Doodle stats: ${strokes} strokes, ink points ${ink}.`;
+ const v=parseJSON(await chat([{role:'system',content:SYS},{role:'user',content:`Accusation: ${current}\n${evidence}\nRound ${round+1} of 5.`}]));
+ total+=show(v);round++;document.getElementById('appealCard').style.display=appealUsed?'none':'block';st.textContent='Verdict in. Next accusation below.';next()}catch(e){st.textContent=e.message}};
+document.getElementById('appeal').onclick=async()=>{if(appealUsed||!lastVerdict)return;const t=document.getElementById('appealText').value.trim();if(!t)return;
+ appealUsed=true;document.getElementById('appealCard').style.display='none';const st=document.getElementById('status');st.textContent='Appeal heard…';
+ try{const v=parseJSON(await chat([{role:'system',content:SYS+' This is an appeal: you may raise scores only if the appeal adds a genuinely new fact or witness; otherwise hold firm and say why.'},
+ {role:'user',content:`Accusation: ${current}\nPrevious scores creativity ${lastVerdict.c}, plausibility ${lastVerdict.p}, drama ${lastVerdict.d}. Verdict was: ${lastVerdict.verdict}\nAppeal: ${t}`}]));
+ const old=lastVerdict.sum,neu=show(v,'(on appeal)');total+=neu-old;st.textContent=neu>old?'Appeal succeeded: +'+(neu-old)+' points.':'Appeal denied — the ruling stands.';info()}catch(e){st.textContent=e.message}};
+// Free demos: shuffle bag, no repeats until all shown
+const DEMOS=[
+{acc:"You stole the moon's sandwich.",alibi:"I was teaching a goldfish to whistle; the moon owed me lunch money.",v:{creativity:9,plausibility:2,drama:8,verdict:"Spectacularly imaginative, but the alibi is so delightfully unhinged it does not clear the heist. Charmingly guilty unless the goldfish corroborates.",rival:"I was eclipsed at the time — check the moon's own shadow.",tip:"Name a witness who can confirm the goldfish lesson."}},
+{acc:"You replaced the office plant with a spy.",alibi:"It was me.",v:{creativity:2,plausibility:3,drama:4,verdict:"Bizarrely direct, but confessing does not explain the plant, the spy, or anything else. The court admires the honesty and convicts anyway.",rival:"The plant applied for the job itself; I merely watered its cover story.",tip:"Never confess in an alibi game. Give yourself somewhere else to be."}},
+{acc:"You sold tickets to a puddle.",alibi:"Those were reflections of the sky, your honour. People paid to see clouds up close; the puddle was merely the venue, and my cousin the duck handled refunds.",v:{creativity:8,plausibility:6,drama:7,verdict:"A venue, a refund policy and a duck on staff — this has the ring of a real, if soggy, business. Mostly acquitted.",rival:"I was inside the puddle at the time, which is legally a different jurisdiction.",tip:"Add a price and one unhappy customer for extra plausibility."}},
+{acc:"You borrowed gravity without asking.",alibi:"I returned it. Everything fell down again by Thursday, ask anyone who dropped toast that week.",v:{creativity:7,plausibility:5,drama:6,verdict:"Restitution is a strong defence and toast is a credible witness. The court notes gravity shows no lasting damage.",rival:"Gravity lent itself to me; I have the floating receipt.",tip:"Specify where you were while gravity was missing."}},
+{acc:"You framed the cat for eating the Wi-Fi.",alibi:"The cat sits on the router every night at 9, your honour. I have photos, a diary, and the router's own testimony: it purrs back.",v:{creativity:6,plausibility:8,drama:5,verdict:"Evidence, a routine, and a router that purrs — the most believable defence this court has heard all week. Cat remains smug.",rival:"The Wi-Fi ate itself to escape the group chat.",tip:"One dramatic detail would lift this from believable to legendary."}},
+{acc:"You impersonated a lighthouse for one night.",alibi:"I stood on the cliff with a torch because the real lighthouse was on strike, and three ships sent thank-you notes.",v:{creativity:8,plausibility:4,drama:9,verdict:"Heroic, theatrical, and only mildly illegal. The thank-you notes help; the strike story needs a union rep.",rival:"I am simply very tall and reflective after dark.",tip:"Name one ship. Specifics are the currency of this court."}}];
+let bag=[];document.getElementById('demo').onclick=()=>{if(!bag.length)bag=shuffle([...DEMOS]);const d=bag.pop();
+ document.getElementById('accusation').textContent='Demo accusation: '+d.acc;document.getElementById('alibi').value=d.alibi;show(d.v,'(free demo)');
+ document.getElementById('status').textContent='Free demo verdict ('+(DEMOS.length-bag.length)+' of '+DEMOS.length+', shuffled, no repeats). Connect above to plead your own.'};
+info();
+</script></body></html>
